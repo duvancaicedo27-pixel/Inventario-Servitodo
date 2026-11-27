@@ -24,9 +24,9 @@ function obtenerResponsableActual(){
 }
 
 function obtenerResponsableReporte(){
-    const responsables=[...new Set(registros.map(r=>String(r.responsable||RESPONSABLE_PREDETERMINADO).trim()).filter(Boolean))];
-    if(responsables.length>1)return "Varios responsables";
-    return responsables[0]||obtenerResponsableActual()||RESPONSABLE_PREDETERMINADO;
+    // El reporte identifica a la persona seleccionada al momento de generarlo.
+    // Cada movimiento conserva por separado el responsable con el que fue registrado.
+    return obtenerResponsableActual()||RESPONSABLE_PREDETERMINADO;
 }
 
 const logoServitodo=new Image();
