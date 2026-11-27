@@ -16,6 +16,18 @@ const elementoSeleccionado=document.getElementById("elementoSeleccionado");
 const limpiarElemento=document.getElementById("limpiarElemento");
 const botonesEstado=document.querySelectorAll(".estado-btn");
 const registrarBtn=document.getElementById("registrarBtn");
+const responsableInput=document.getElementById("responsableInventario");
+const RESPONSABLE_PREDETERMINADO="Duvan Caicedo";
+
+function obtenerResponsableActual(){
+    return String(responsableInput?.value||"").trim().replace(/\s+/g," ");
+}
+
+function obtenerResponsableReporte(){
+    const responsables=[...new Set(registros.map(r=>String(r.responsable||RESPONSABLE_PREDETERMINADO).trim()).filter(Boolean))];
+    if(responsables.length>1)return "Varios responsables";
+    return responsables[0]||obtenerResponsableActual()||RESPONSABLE_PREDETERMINADO;
+}
 
 const logoServitodo=new Image();
 logoServitodo.src="./logo-servitodo.png";
@@ -538,6 +550,20 @@ async function cargarInventario(){
                 registros=fusion.sort((a,b)=>(a.hora||"").localeCompare(b.hora||""));
 
                 for(const r of servidor){
+                    if(!r.responsable){
+                        const localRelacionado=localesHoy.find(local=>{
+                            const mismaFila=local.fila&&r.fila&&String(local.fila)===String(r.fila);
+                            const mismoId=local.id&&r.id&&String(local.id)===String(r.id);
+                            const mismaDescripcion=local.fecha===r.fecha&&
+                                normalizarTexto(local.cliente)===normalizarTexto(r.cliente)&&
+                                normalizarTexto(local.elemento)===normalizarTexto(r.elemento)&&
+                                Number(local.cantidad)===Number(r.cantidad)&&
+                                normalizarTexto(local.estado)===normalizarTexto(r.estado)&&
+                                (local.hora||"")===(r.hora||"");
+                            return mismaFila||mismoId||mismaDescripcion;
+                        });
+                        r.responsable=localRelacionado?.responsable||RESPONSABLE_PREDETERMINADO;
+                    }
                     r.sincronizado=true;
                     if(!r.id)r.id=generarIdLocal("srv");
                     await dbPut("movimientos",r);
@@ -579,6 +605,8 @@ async function registrarInventario(){
     const elemento=elementoActual.trim();
     const cantidad=Number(document.getElementById("cantidad").value);
     const notas=document.getElementById("notas").value.trim();
+    const responsable=obtenerResponsableActual();
+    if(!responsable){mostrarMensaje("Ingresa el nombre del responsable.","error");responsableInput?.focus();return;}
     if(!cliente){mostrarMensaje("Selecciona el cliente.","error");return;}
     if(!elemento){elementoSeleccionado.textContent="⚠ Selecciona un elemento.";elementoSeleccionado.classList.add("error");mostrarMensaje("Selecciona el elemento.","error");return;}
     if(!cantidad||cantidad<=0){mostrarMensaje("Ingresa una cantidad válida.","error");return;}
@@ -590,7 +618,7 @@ async function registrarInventario(){
     try{
         if(!dbOffline)await abrirDBOffline();
         localId=generarIdLocal("mov");
-        const datos={id:localId,fecha:fechaTexto,cliente,elemento,cantidad,estado:estadoSeleccionado,notas,hora:new Date().toLocaleTimeString("es-CO",{hour12:false}),sincronizado:false};
+        const datos={id:localId,fecha:fechaTexto,cliente,elemento,cantidad,estado:estadoSeleccionado,notas,responsable,hora:new Date().toLocaleTimeString("es-CO",{hour12:false}),sincronizado:false};
         const operacion={id:generarIdLocal("op"),payload:{...datos,localId,accion:"registrarInventario"}};
         registros.push(datos);
         await dbPutMultiple([{store:"movimientos",value:datos},{store:"operaciones",value:operacion}]);
@@ -870,7 +898,7 @@ async function actualizarOperacionRegistro(registro,modo){
     const pendientes=operaciones.filter(op=>op?.payload?.localId===registro.id||op?.payload?.id===registro.id);
     const pendienteGuardar=pendientes.find(op=>!op?.payload?.accion||op.payload.accion==="registrarInventario");
     if(modo==="editar"&&pendienteGuardar){
-        pendienteGuardar.payload={...pendienteGuardar.payload,cliente:registro.cliente,elemento:registro.elemento,cantidad:registro.cantidad,estado:registro.estado,notas:registro.notas};
+        pendienteGuardar.payload={...pendienteGuardar.payload,cliente:registro.cliente,elemento:registro.elemento,cantidad:registro.cantidad,estado:registro.estado,notas:registro.notas,responsable:registro.responsable||RESPONSABLE_PREDETERMINADO};
         await dbPut("operaciones",pendienteGuardar);
         return;
     }
@@ -892,7 +920,7 @@ async function actualizarOperacionRegistro(registro,modo){
         }});
         return;
     }
-    await dbPut("operaciones",{id:generarIdLocal("op"),payload:{accion:"editarMovimiento",fila:Number(registro.fila)||null,id:registro.id,localId:registro.id,cliente:registro.cliente,elemento:registro.elemento,cantidad:registro.cantidad,estado:registro.estado,notas:registro.notas}});
+    await dbPut("operaciones",{id:generarIdLocal("op"),payload:{accion:"editarMovimiento",fila:Number(registro.fila)||null,id:registro.id,localId:registro.id,cliente:registro.cliente,elemento:registro.elemento,cantidad:registro.cantidad,estado:registro.estado,notas:registro.notas,responsable:registro.responsable||RESPONSABLE_PREDETERMINADO}});
 }
 async function editarMovimiento(registro){
     const nuevaCantidad=prompt("Cantidad del movimiento:",registro.cantidad);if(nuevaCantidad===null)return;
@@ -900,9 +928,11 @@ async function editarMovimiento(registro){
     const nuevoEstado=prompt("Estado: escribe MOÑO o PROCESO",registro.estado);if(nuevoEstado===null)return;
     const estado=normalizarTexto(nuevoEstado);if(estado!=="MONO"&&estado!=="PROCESO"){mostrarMensaje("❌ El estado debe ser MOÑO o PROCESO.","error");return;}
     const nuevasNotas=prompt("Notas:",registro.notas||"");if(nuevasNotas===null)return;
+    const nuevoResponsable=prompt("Responsable del movimiento:",registro.responsable||RESPONSABLE_PREDETERMINADO);if(nuevoResponsable===null)return;
+    if(!nuevoResponsable.trim()){mostrarMensaje("❌ El responsable no puede quedar vacío.","error");return;}
     if(!confirm("¿Guardar los cambios?"))return;
     if(!dbOffline)await abrirDBOffline();
-    registro.cantidad=cantidad;registro.estado=estado==="MONO"?"MOÑO":"PROCESO";registro.notas=nuevasNotas;registro.sincronizado=false;
+    registro.cantidad=cantidad;registro.estado=estado==="MONO"?"MOÑO":"PROCESO";registro.notas=nuevasNotas;registro.responsable=nuevoResponsable.trim().replace(/\s+/g," ");registro.sincronizado=false;
     await dbPut("movimientos",registro);
     await actualizarOperacionRegistro(registro,"editar");
     actualizarResumen();actualizarMovimientos();actualizarEstadoConexion();mostrarMensaje(navigator.onLine?"✓ Cambio guardado. Sincronizando...":"✓ Cambio guardado sin conexión","ok");
@@ -981,7 +1011,8 @@ async function generarReporte(){
         alto,
         grupos,
         fechaReporte,
-        horaReporte
+        horaReporte,
+        obtenerResponsableReporte()
     );
 
     const imagen=document.getElementById("imagenReporte");
@@ -1074,7 +1105,8 @@ function dibujarReporte(
     alto,
     grupos,
     fechaReporte,
-    horaReporte
+    horaReporte,
+    responsableReporte
 ){
     const azul="#102b4e";
     const azulTexto="#11253f";
@@ -1776,10 +1808,12 @@ function dibujarReporte(
     ctx.fillStyle=azulTexto;
     ctx.font="bold 18px Arial";
 
-    ctx.fillText(
-        "Duvan Caicedo",
+    textoAjustado(
+        ctx,
+        responsableReporte||RESPONSABLE_PREDETERMINADO,
         f2+73,
-        footerY+62
+        footerY+62,
+        f3-(f2+73)-18
     );
 
     // DOCUMENTO
@@ -2003,6 +2037,8 @@ let guardandoXCC=false;
 async function guardarXCCLocal(){
     if(guardandoXCC)return;
     if(!datosXCC.length)return mensajeXCC("No hay datos XCC para guardar","error");
+    const responsable=obtenerResponsableActual();
+    if(!responsable)return mensajeXCC("Ingresa el nombre del responsable del inventario","error");
 
     guardandoXCC=true;
     const boton=document.getElementById("guardarXCCBtn");
@@ -2031,7 +2067,8 @@ async function guardarXCCLocal(){
             inventarioActual:Number(f.inventarioActual)||0,
             objetivo:Number(f.objetivo)||0,
             ultimoId:f.ultimoId||"",
-            ultimaFecha:f.ultimaFecha||""
+            ultimaFecha:f.ultimaFecha||"",
+            responsable
         }));
         localStorage.setItem("servitodo_xcc_ultimaEdicion",JSON.stringify(borrador));
 
@@ -2048,7 +2085,7 @@ async function guardarXCCLocal(){
             const idOperacion="opxcc-"+fecha.replace(/\//g,"-")+"-"+normalizarTexto(f.cliente).replace(/[^A-Z0-9]+/g,"-");
             const pendienteExistente=operacionesPendientes.find(op=>op?.payload&&fecha+"|"+normalizarTexto(op.payload.cliente)===claveCliente);
             if(pendienteExistente){
-                pendienteExistente.payload={...pendienteExistente.payload,fecha,cliente:f.cliente,estibasDia:Number(f.estibasDia)||0,inventarioActual:Number(f.inventarioActual)||0,objetivo:Number(f.objetivo)||0,diasCubiertos:f.estibasDia>0?(Number(f.inventarioActual)||0)/f.estibasDia:0,faltante:(Number(f.objetivo)||0)-(Number(f.inventarioActual)||0),accion:"registrarInventarioXCC"};
+                pendienteExistente.payload={...pendienteExistente.payload,fecha,cliente:f.cliente,estibasDia:Number(f.estibasDia)||0,inventarioActual:Number(f.inventarioActual)||0,objetivo:Number(f.objetivo)||0,diasCubiertos:f.estibasDia>0?(Number(f.inventarioActual)||0)/f.estibasDia:0,faltante:(Number(f.objetivo)||0)-(Number(f.inventarioActual)||0),responsable,accion:"registrarInventarioXCC"};
                 await dbPut("operacionesXCC",pendienteExistente);
                 continue;
             }
@@ -2063,6 +2100,7 @@ async function guardarXCCLocal(){
                 diasCubiertos:f.estibasDia>0?(Number(f.inventarioActual)||0)/f.estibasDia:0,
                 faltante:(Number(f.objetivo)||0)-(Number(f.inventarioActual)||0),
                 creado:ahora,
+                responsable,
                 sincronizado:false
             };
 
@@ -2453,7 +2491,7 @@ async function generarReporteXCC(){
     c.fillText("Elaborado por:",f2+73,footerY+32);
     c.fillStyle=azulTexto;
     c.font="bold 18px Arial";
-    c.fillText("Duvan Caicedo",f2+73,footerY+62);
+    textoAjustado(c,obtenerResponsableActual()||RESPONSABLE_PREDETERMINADO,f2+73,footerY+62,f3-(f2+73)-18);
 
     // DOCUMENTO
     const docX=f3+40;

@@ -1336,3 +1336,34 @@ button{
         overflow-wrap:normal !important;
     }
 }
+
+
+/* ===== RESPONSABLE DEL INVENTARIO ===== */
+.responsable-bar{
+    grid-column:1 / -1;
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:22px;
+    padding:15px 18px;
+    background:#fff;
+    border:1px solid #dce4ec;
+    border-left:4px solid #0d67d8;
+    border-radius:12px;
+    box-shadow:0 6px 18px rgba(16,48,84,.06);
+}
+.responsable-copy{display:grid;gap:5px;min-width:0;}
+.responsable-copy strong{font-size:12px;font-weight:900;letter-spacing:.7px;color:#082b56;}
+.responsable-copy span{font-size:12px;line-height:1.4;color:#71829a;}
+.responsable-control{width:min(360px,100%);flex:0 0 min(360px,100%);}
+.responsable-control label{display:block;margin-bottom:6px;color:#193c64;font-size:10px;font-weight:900;letter-spacing:.5px;}
+.responsable-control input{
+    width:100%;height:42px;padding:10px 12px;border:1px solid #cbd8e6;border-radius:9px;
+    background:#fff;color:#17385d;font:700 14px Inter,Segoe UI,Arial,sans-serif;outline:none;
+}
+.responsable-control input:focus{border-color:#2a73d6;box-shadow:0 0 0 3px rgba(42,115,214,.11);}
+@media(max-width:600px){
+    .responsable-bar{align-items:stretch;flex-direction:column;gap:12px;padding:13px;}
+    .responsable-control{width:100%;flex-basis:auto;}
+    .responsable-copy span{font-size:11px;}
+}
