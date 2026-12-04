@@ -6,8 +6,23 @@ let clientes=[];
 let elementos=[];
 let elementoActual="";
 
-const ahora=new Date();
-const fechaTexto=ahora.toLocaleDateString("es-CO",{day:"2-digit",month:"2-digit",year:"numeric"});
+// La fecha se calcula con la zona horaria de Colombia cada vez que se
+// consulta o registra inventario. Evita reutilizar la fecha de cuando se abrió la app.
+function obtenerFechaTextoActual(){
+    return new Date().toLocaleDateString("es-CO",{
+        timeZone:"America/Bogota",
+        day:"2-digit",
+        month:"2-digit",
+        year:"numeric"
+    });
+}
+let fechaTexto=obtenerFechaTextoActual();
+function refrescarFechaInventario(){
+    fechaTexto=obtenerFechaTextoActual();
+    const etiqueta=document.getElementById("fechaActual");
+    if(etiqueta)etiqueta.textContent=fechaTexto;
+    return fechaTexto;
+}
 
 const clienteSelect=document.getElementById("cliente");
 const elementoBusqueda=document.getElementById("elementoBusqueda");
@@ -32,9 +47,7 @@ function obtenerResponsableReporte(){
 const logoServitodo=new Image();
 logoServitodo.src="./logo-servitodo.png";
 
-if(document.getElementById("fechaActual")){
-    document.getElementById("fechaActual").textContent=fechaTexto;
-}
+refrescarFechaInventario();
 
 function normalizarTexto(texto){
     return String(texto||"").trim().toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
@@ -517,6 +530,8 @@ async function cargarCatalogos(){
 }
 
 async function cargarInventario(){
+    // La fecha del filtro siempre corresponde al día actual en Colombia.
+    refrescarFechaInventario();
     try{
         if(!dbOffline)await abrirDBOffline();
         const locales=await dbAll("movimientos");
@@ -625,6 +640,9 @@ async function registrarInventario(){
     if(!elemento){elementoSeleccionado.textContent="⚠ Selecciona un elemento.";elementoSeleccionado.classList.add("error");mostrarMensaje("Selecciona el elemento.","error");return;}
     if(!cantidad||cantidad<=0){mostrarMensaje("Ingresa una cantidad válida.","error");return;}
     if(!estadoSeleccionado){mostrarMensaje("Selecciona Moño o Proceso.","error");return;}
+    // Captura la fecha al momento de pulsar REGISTRAR, no al abrir la app.
+    // Es la fecha que viajará a la columna A de la pestaña MOVIMIENTOS.
+    const fechaRegistro=refrescarFechaInventario();
     const boton=registrarBtn;
     let localId="";
     registrandoInventario=true;
@@ -632,7 +650,7 @@ async function registrarInventario(){
     try{
         if(!dbOffline)await abrirDBOffline();
         localId=generarIdLocal("mov");
-        const datos={id:localId,fecha:fechaTexto,cliente,elemento,cantidad,estado:estadoSeleccionado,notas,responsable,hora:new Date().toLocaleTimeString("es-CO",{hour12:false}),sincronizado:false};
+        const datos={id:localId,fecha:fechaRegistro,cliente,elemento,cantidad,estado:estadoSeleccionado,notas,responsable,hora:new Date().toLocaleTimeString("es-CO",{timeZone:"America/Bogota",hour12:false}),sincronizado:false};
         const operacion={id:generarIdLocal("op"),payload:{...datos,localId,accion:"registrarInventario"}};
         registros.push(datos);
         await dbPutMultiple([{store:"movimientos",value:datos},{store:"operaciones",value:operacion}]);
