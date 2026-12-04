@@ -152,6 +152,8 @@ const DB_NAME="InventarioServitodoOffline";
 const DB_VERSION=3;
 let dbOffline=null;
 let sincronizando=false;
+let sincronizandoXCC=false;
+let limpiandoTodo=false;
 let operacionSincronizandoId="";
 let operacionSincronizandoOrigen="";
 let pendientesInventario=0;
@@ -196,6 +198,17 @@ function dbPutMultiple(items){
         tx.onabort=()=>reject(tx.error||new Error("Transacción local abortada"));
     });
 }
+function dbClearMultiple(stores){
+    return new Promise((resolve,reject)=>{
+        if(!dbOffline)return reject(new Error("La base de datos local no está abierta."));
+        const tx=dbOffline.transaction(stores,"readwrite");
+        stores.forEach(store=>tx.objectStore(store).clear());
+        tx.oncomplete=()=>resolve();
+        tx.onerror=()=>reject(tx.error);
+        tx.onabort=()=>reject(tx.error||new Error("No se pudo reiniciar el almacenamiento local"));
+    });
+}
+
 function dbDelete(store,key){
     return new Promise((resolve,reject)=>{
         const tx=dbOffline.transaction(store,"readwrite");
@@ -347,7 +360,7 @@ function esOperacionInventarioValida(op){
     return {ok:true};
 }
 async function sincronizarPendientes(){
-    if(!navigator.onLine||!dbOffline||sincronizando)return;
+    if(!navigator.onLine||!dbOffline||sincronizando||limpiandoTodo)return;
     sincronizando=true;
     try{
         const ops=await dbAll("operaciones");
@@ -397,7 +410,7 @@ async function sincronizarPendientes(){
                 renderizarEstadoConexion();
             }catch(e){
                 const mensaje=String(e?.message||e||"");
-                const esErrorPermanente=/sin cliente|sin elemento|cantidad inválida|estado inválido|sin fecha|acción no reconocida|payload|HTTP 4\d{2}/i.test(mensaje);
+                const esErrorPermanente=/sin cliente|sin elemento|cantidad inválida|estado inválido|sin fecha|acción no reconocida|payload|protegido|HTTP 4\d{2}/i.test(mensaje);
                 if(esErrorPermanente){
                     await registrarErrorSincronizacion(op,e,"INVENTARIO");
                     await dbDelete("operaciones",op.id);
@@ -421,6 +434,7 @@ async function sincronizarPendientes(){
 }
 function programarReintentoSincronizacion(){
     clearInterval(intervaloSincronizacion);
+    if(limpiandoTodo)return;
     if(!navigator.onLine)return;
     if((pendientesInventario+pendientesXCC)<=0)return;
     intervaloSincronizacion=setInterval(()=>{
@@ -600,7 +614,7 @@ async function cargarInventario(){
 let registrandoInventario=false;
 registrarBtn.addEventListener("click",registrarInventario);
 async function registrarInventario(){
-    if(registrandoInventario)return;
+    if(registrandoInventario||limpiandoTodo)return;
     const cliente=clienteSelect.value.trim();
     const elemento=elementoActual.trim();
     const cantidad=Number(document.getElementById("cantidad").value);
@@ -655,6 +669,114 @@ function limpiarFormulario(){
     estadoSeleccionado="";
     listaElementos.style.display="none";
 }
+
+async function limpiarTodoInventario(){
+    if(limpiandoTodo)return;
+    if(!navigator.onLine){
+        mostrarMensaje("Conéctate a Internet para limpiar también Google Sheets.","error");
+        return;
+    }
+    if(sincronizando||sincronizandoXCC||registrandoInventario||guardandoXCC){
+        mostrarMensaje("Espera a que termine el registro o la sincronización actual.","error");
+        return;
+    }
+    const aceptar=confirm(
+        "¿CONFIRMAS EL REINICIO DEL INVENTARIO?\n\n"+
+        "• Se eliminarán de MOVIMIENTOS los registros que NO estén marcados en azul en la columna G (NOTAS).\n"+
+        "• Los movimientos azules se conservarán y seguirán apareciendo diariamente.\n"+
+        "• Se borrará el historial de INVENTARIO XCC, pero se conservará la configuración de ESTIBAS XCC.\n"+
+        "• Se limpiarán los registros y pendientes locales del dispositivo.\n\n"+
+        "Esta acción no se puede deshacer. ¿Deseas continuar?"
+    );
+    if(!aceptar)return;
+
+    limpiandoTodo=true;
+    clearInterval(intervaloSincronizacion);
+    intervaloSincronizacion=null;
+    const boton=document.getElementById("limpiarBtn");
+    const textoOriginal=boton?boton.innerHTML:"LIMPIAR";
+    if(boton){boton.disabled=true;boton.innerHTML="⏳ LIMPIANDO...";}
+
+    try{
+        if(!dbOffline)await abrirDBOffline();
+        // Guardar una copia de los pendientes y caché antes del reinicio.
+        const [movimientosLocales, operacionesLocales]=await Promise.all([
+            dbAll("movimientos"),
+            dbAll("operaciones")
+        ]);
+
+        const respuesta=await fetch(API_URL,{
+            method:"POST",
+            headers:{"Content-Type":"text/plain;charset=utf-8"},
+            body:JSON.stringify({accion:"limpiarInventarioCompleto"}),
+            cache:"no-store"
+        });
+        let resultado=null;
+        try{resultado=await respuesta.json();}
+        catch(e){throw new Error("El servidor no devolvió una respuesta válida (HTTP "+respuesta.status+").");}
+        if(!respuesta.ok||!resultado?.ok)throw new Error(resultado?.error||("Error HTTP "+respuesta.status));
+
+        const movimientosServidor=Array.isArray(resultado.movimientosProtegidos)?resultado.movimientosProtegidos:[];
+        const idsProtegidos=new Set(movimientosServidor.map(r=>String(r.id||"")).filter(Boolean));
+        const localesPorId=new Map(movimientosLocales.map(r=>[String(r.id||""),r]));
+
+        // Si había una edición local pendiente de un movimiento azul,
+        // se conserva para que no se pierda al reiniciar.
+        const edicionesProtegidas=operacionesLocales.filter(op=>{
+            const p=op?.payload||{};
+            const accion=p.accion||"";
+            const id=String(p.localId||p.id||"");
+            return accion==="editarMovimiento"&&idsProtegidos.has(id);
+        });
+
+        registros=movimientosServidor.map(remoto=>{
+            const local=localesPorId.get(String(remoto.id||""));
+            return {...remoto,...(local||{}),fila:remoto.fila||local?.fila,protegido:true,sincronizado:true};
+        });
+
+        // Eliminar movimientos y pendientes comunes, XCC y errores locales;
+        // conservar catálogos. Reinsertar únicamente las filas protegidas.
+        await dbClearMultiple(["movimientos","operaciones","xcc","operacionesXCC","erroresSincronizacion"]);
+        const paraGuardar=registros.map(value=>({store:"movimientos",value}));
+        edicionesProtegidas.forEach(value=>paraGuardar.push({store:"operaciones",value}));
+        if(paraGuardar.length)await dbPutMultiple(paraGuardar);
+
+        localStorage.removeItem("servitodo_xcc_ultimaEdicion");
+        localStorage.removeItem("servitodo_xcc_cache");
+
+        detallePendientesInventario=edicionesProtegidas;
+        detallePendientesXCC=[];
+        pendientesInventario=edicionesProtegidas.length;
+        pendientesXCC=0;
+        sincronizando=false;
+        operacionSincronizandoId="";
+        operacionSincronizandoOrigen="";
+
+        limpiarFormulario();
+        const cliente=document.getElementById("cliente");
+        if(cliente)cliente.value="";
+        elementoBusqueda.disabled=true;
+        elementoBusqueda.placeholder="Primero selecciona un cliente";
+        actualizarResumen();
+        actualizarMovimientos();
+        await cargarDatosXCC();
+        actualizarEstadoConexion();
+
+        mostrarMensaje(
+            "✓ Reinicio completado: "+(resultado.movimientosEliminados||0)+" movimientos eliminados, "+(resultado.cantidadProtegidos||0)+" protegidos conservados y XCC reiniciado.",
+            "ok"
+        );
+    }catch(error){
+        console.error("Error al limpiar el inventario:",error);
+        mostrarMensaje("❌ No se pudo completar la limpieza: "+(error.message||error),"error");
+    }finally{
+        limpiandoTodo=false;
+        if(boton){boton.disabled=false;boton.innerHTML=textoOriginal;}
+        renderizarEstadoConexion();
+        programarReintentoSincronizacion();
+    }
+}
+
 
 function actualizarResumen(){
     const agrupado={};
@@ -733,8 +855,8 @@ function crearSeccionMovimientos(){
         <div class="section-header">
             <div class="section-icon">📋</div>
             <div>
-                <h2>Movimientos del día</h2>
-                <p>Consulta, edita o elimina un movimiento individual.</p>
+                <h2>Movimientos del inventario</h2>
+                <p>Los materiales marcados en azul se conservan y aparecen todos los días.</p>
             </div>
         </div>
         <div id="listaMovimientos"></div>
@@ -865,7 +987,7 @@ function actualizarMovimientos(){
 
     [...registros].reverse().forEach(registro=>{
         const item=document.createElement("div");
-        item.className="movimiento-item";
+        item.className="movimiento-item"+(registro.protegido?" movimiento-protegido":"");
 
         const estado=normalizarTexto(registro.estado);
         const clase=estado==="MONO"?"mono":"proceso";
@@ -882,12 +1004,14 @@ function actualizarMovimientos(){
             </div>
             <div class="movimiento-cantidad">${formatear(registro.cantidad)}</div>
             <div class="movimiento-estado ${clase}">${escaparHTML(registro.estado)}</div>
-            <button class="btn-editar-movimiento" type="button">✏️ Editar</button>
-            <button class="btn-eliminar-movimiento" type="button" title="Eliminar movimiento">🗑️ Eliminar</button>
+            ${registro.protegido?'<span class="movimiento-protegido-badge">🔒 CONSERVAR</span>':'<button class="btn-editar-movimiento" type="button">✏️ Editar</button><button class="btn-eliminar-movimiento" type="button" title="Eliminar movimiento">🗑️ Eliminar</button>'}
         `;
 
-        item.querySelector(".btn-editar-movimiento").addEventListener("click",()=>editarMovimiento(registro));
-        item.querySelector(".btn-eliminar-movimiento").addEventListener("click",()=>eliminarMovimiento(registro));
+        // Los movimientos permanentes no se editan ni se borran desde la app.
+        if(!registro.protegido){
+            item.querySelector(".btn-editar-movimiento")?.addEventListener("click",()=>editarMovimiento(registro));
+            item.querySelector(".btn-eliminar-movimiento")?.addEventListener("click",()=>eliminarMovimiento(registro));
+        }
 
         contenedor.appendChild(item);
     });
@@ -939,6 +1063,7 @@ async function editarMovimiento(registro){
     if(navigator.onLine)sincronizarPendientes();
 }
 async function eliminarMovimiento(registro){
+    if(registro?.protegido)return mostrarMensaje("Este movimiento está protegido porque está marcado en azul en Google Sheets.","error");
     if(!confirm("¿Seguro que deseas eliminar este movimiento?"))return;
     if(!dbOffline)await abrirDBOffline();
     const teniaFila=Number(registro.fila)>1;
@@ -960,6 +1085,10 @@ const reporteBtn=document.getElementById("reporteBtn");
 if(reporteBtn){
     reporteBtn.addEventListener("click",generarReporte);
 }
+
+const limpiarBtn=document.getElementById("limpiarBtn");
+if(limpiarBtn)limpiarBtn.addEventListener("click",limpiarTodoInventario);
+
 
 async function generarReporte(){
     if(registros.length===0){
@@ -2035,7 +2164,7 @@ function prepararEventosXCC(){document.getElementById("btnInventario")?.addEvent
 let guardandoXCC=false;
 
 async function guardarXCCLocal(){
-    if(guardandoXCC)return;
+    if(guardandoXCC||limpiandoTodo)return;
     if(!datosXCC.length)return mensajeXCC("No hay datos XCC para guardar","error");
     const responsable=obtenerResponsableActual();
     if(!responsable)return mensajeXCC("Ingresa el nombre del responsable del inventario","error");
@@ -2139,7 +2268,8 @@ async function guardarXCCLocal(){
     }
 }
 async function sincronizarXCCPendientes(){
-    if(!navigator.onLine||!dbOffline)return;
+    if(!navigator.onLine||!dbOffline||sincronizandoXCC||limpiandoTodo)return;
+    sincronizandoXCC=true;
     try{
         const ops=await dbAll("operacionesXCC");
         detallePendientesXCC=ops;
@@ -2175,6 +2305,7 @@ async function sincronizarXCCPendientes(){
         }
         if(pendientesXCC===0)localStorage.removeItem("servitodo_xcc_ultimaEdicion");
     }finally{
+        sincronizandoXCC=false;
         if(operacionSincronizandoOrigen==="XCC"){
             operacionSincronizandoId="";
             operacionSincronizandoOrigen="";
